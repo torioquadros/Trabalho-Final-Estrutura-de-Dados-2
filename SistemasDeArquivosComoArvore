@@ -1,0 +1,423 @@
+#include <iostream>
+#include <filesystem> // Fornece funções para manipular pastas/arquivos
+#include <vector> // armazenamento dos filhos
+#include <memory> // ponteiros inteligentes
+#include <fstream> // Fornece a utilização do ofstream, utilizado para o fluxo de saída de arquivos
+#include <cstdint> // para usar uintmax_t
+
+using namespace std;
+namespace fs = filesystem;
+
+// Estrutura que representa um nó da árvore (arquivo ou pasta)
+struct Nodo {  
+    string nome;   // para armazenar o nome do arquivo ou pasta
+    string caminho;   // para armazenar o caminho completo até o item
+    bool ePasta;   // indica se Nodo é uma pasta(true) ou um arquivo(false)
+    uintmax_t size; // armazena o tamnho do arquivo em bytes
+
+    // guarda os filhos do nodo, suas subpastas e arquivos,       se nodo for um arquivo esse vector fica vazio
+    vector<shared_ptr<Nodo>> filhos; // shared_ptr é um ponteiro inteligente da biblioteca <memory>, usado para gerenciar a memória automaticamente. usando ponteiros e não copias
+
+
+
+    Nodo(const string& nome, const string& caminho, bool ePasta)  // define como criar um nodo, 
+    : nome(nome), caminho(caminho), ePasta(ePasta), size(0) {}    // recebe o nome, caminho, se é uma pasta
+                                                                // e inicializa com tamanho 0
+};
+
+// Função que constrói recursivamente a árvore
+shared_ptr<Nodo> buildTree(const fs::path& caminho) { // Retorna um ponteiro inteligente, e recebe um caminho de um arquivo ou pasta que sera analisado.
+    if (!fs::exists(caminho)) return nullptr;  // verifica se o caminho existente é um arquivo ou pasta válida
+    // Ignora links, dispositivos, sockets, etc.
+    if (!fs::is_directory(caminho) && !fs::is_regular_file(caminho)) return nullptr; // se não for uma pasta ou arquivo, retorna nullptr
+
+    // usa make_shared para criar um novo objeto Nodo com os dados do caminho
+    auto nodo = make_shared<Nodo>( //função da biblioteca <memory> do C++ que cria um shared_ptr<T> de forma segura, eficiente e prática.
+        caminho.filename().string(), // pega só o nome, sem o caminho
+        caminho.string(),            // caminho completo
+        fs::is_directory(caminho)    // se é um diretório
+    );
+    if (fs::is_regular_file(caminho)) {  //se for um arquivo
+        nodo->size = fs::file_size(caminho); // armazena o tamanho dele (file_size) e rtorna nodo, não procura filhos porque arquivos não tem filhos
+        return nodo;
+    }
+    // Se for diretório, percorre os filhos
+    for (const auto& item : fs::directory_iterator(caminho)) {
+        if (item.is_directory() || item.is_regular_file()) {
+            auto filho = buildTree(item.path());   // para cada filho ou pasta, chama a função buildTree recursivamente
+            if (filho) {
+                nodo->filhos.push_back(filho);   // e adiciona o filho a lista de filhos
+                nodo->size += filho->size;       // soma o tamanho do filho ao tamanho acumulado da pasta nodo->size
+            }
+        }
+    }
+    return nodo;   // retorna o nó criado
+}
+
+// função bool que retorna true se pasta for vazia e false se tiver algum arquivo ou subpasta na pasta
+bool arvoreVazia(const shared_ptr<Nodo>& nodo){ // recebe o ponteiro para o nodo
+    if(!nodo) return true; // se não tiver nodo retorna true para arvore vazia
+
+    if(!nodo->ePasta) return false;  //é um arquivo então não está vazia, retorna falso
+
+    if(!nodo->filhos.empty()) return false; // se não está vazia retorna falso
+    return true;  // nada foi encontrado, retorna true para pasta vazia
+}
+
+
+// imprime toda a estrutura da arvore de diretórios e arquivos com formatação em árvore
+void imprimirArvore(const shared_ptr<Nodo>& nodo, const string& prefixo = ""){
+    if(!nodo) return; //se o ponteiro for nulo sai da função
+
+    cout << prefixo;  // aqui imprime a raiz tanto se for arquivo ou pasta 
+                        // ai imprime aqui e não no inicio do if ou else
+
+    if(!nodo->ePasta){   // verifica se raiz é pasta ou arquivo
+        cout << nodo->nome << " (" << nodo->size << " bytes)" << endl;
+    }else{  // se raiz for arquivo só imprime nome e tamanho
+        cout << nodo->nome << " (" << nodo->filhos.size() << " filhos, " << nodo->size << "bytes)" << endl;
+                           // mostra o nome da pasta, quantidade de filhos e o tamanho  
+
+        for(size_t i=0; i<nodo->filhos.size(); i++){   // percorre todos os filhos do nodo
+            const auto& filho = nodo->filhos[i];  // pega o filho atual
+            bool ultimo = (i == nodo->filhos.size() -1);   //verifica se é o ultimo
+                                               //se for ultimo usa '--, se nao for usa |--
+            string novoPrefixo = prefixo + (ultimo ? "'-- " : "|--");     
+            string prefixoFilho = prefixo + (ultimo ? "    " : "|  ");
+
+            if(filho->ePasta){
+                imprimirArvore(filho, prefixoFilho); // se o filho for uma pasta repete a função
+            }else{  // se o filho for arquivo só imprime nome e tamanho
+                cout << novoPrefixo << filho->nome << " (" <<filho->size << " bytes)" << endl; 
+            }
+        }
+    }
+}
+
+// Função para exportar a árvore para HTML
+void exportarParaHTML(const shared_ptr<Nodo>& nodo, ofstream& arquivo, int nivel = 0) { //nodo é o ponteiro para o nó atual, arquivo stream de saída para escrever no arquivo HTML e nivel calcula a indentação visual
+    if (!nodo) return;
+
+    // Adiciona indentação com base no nível
+    string indentacao(nivel * 2, ' '); // 2 espaços por nível
+
+    if (nodo->ePasta) {
+        // Para pastas, cria um item de lista com nome, quantidade de filhos e tamanho
+        arquivo << indentacao << "<li>" << nodo->nome << " (" << nodo->filhos.size() 
+                << " filhos, " << nodo->size << " bytes)" << endl;
+        if (!nodo->filhos.empty()) {
+            arquivo << indentacao << "<ul>" << endl;
+            for (size_t i = 0; i < nodo->filhos.size(); ++i) {
+                exportarParaHTML(nodo->filhos[i], arquivo, nivel + 1);  // a função é recursiva, para cada filho chama a função com nível + 1
+            }
+            arquivo << indentacao << "</ul>" << endl;
+        }
+        arquivo << indentacao << "</li>" << endl;
+    } else {
+        // Para arquivos, exibe apenas nome e tamanho
+        arquivo << indentacao << "<li>" << nodo->nome << " (" << nodo->size 
+                << " bytes)</li>" << endl;
+    }
+}
+
+                                // nodo é o no atual da arvore,  maiores é um vetor de ponteiro para os arquivos que tem o maior tamanho, max size é o maior tamanho de arquivo encontrado  
+void encontrarMaioresArquivos(const shared_ptr<Nodo>& nodo, vector<shared_ptr<Nodo>>& maiores, uintmax_t& maxSize) {
+    if (!nodo) return; // se for nulo retorna nada
+
+    if (!nodo->ePasta) {    // se nodo não for uma pasta, ou seja um arquivo
+        if (nodo->size > maxSize) {     // se tamanho do nodo atual for maior que o tamanho do maior arquivo anterior
+            maxSize = nodo->size;       // maior arquivo passa a ser o tamanho do nodo atual
+            maiores.clear();            
+            maiores.push_back(nodo);    // adiciona como o novo maior
+        } else if (nodo->size == maxSize) {   // se o tamanho do nodo for igual ao maior, adiciona também como novo
+            maiores.push_back(nodo);  
+        }
+    } else {    // se for uma pasta, percorre recursivamente
+        for (const auto& filho : nodo->filhos) {
+            encontrarMaioresArquivos(filho, maiores, maxSize);
+        }
+    }
+}
+
+bool listaArquivoMaiorQueNBytes(const shared_ptr<Nodo>& nodo, uintmax_t limite){  // a variável limite é para definir o valor mínimo em que os arquivos serão listados
+    bool encontrou = false;  // variavel que diz se encontrou um arquivo ou não
+
+    if(!nodo) return false; //se o ponteiro para o nó for nulo, retorna false
+
+    if(!nodo->ePasta){ // se não for uma pasta (um arquivo)
+        if(nodo->size > limite){  // verifica se o tamanho do arquivo é maior que limite
+            cout << nodo->caminho << " (" << nodo->size << " bytes)" << endl;  // exibe o caminho e o tamanho
+            encontrou = true;  // encontrou algum arquivo válido
+        }
+    }else{  // se for uma pasta
+        for(const auto& filho : nodo->filhos){  // percorre os filhos
+            if(listaArquivoMaiorQueNBytes(filho, limite)){  // para cada filho, chama a função 
+                encontrou = true; // encontrou algum arquivo válido no filho
+            }
+        }
+    }
+    return encontrou;  // retorna true se encontrou e false se não encontrou 
+}
+
+                                            // nodo é o nó atual, pastaMais aponta para a poasta que tem mais arquivos por referência e maxFilhos armazena quantidade máxima de arquivos encontrados
+void encontrarPastaComMaisArquivos(const shared_ptr<Nodo>& nodo, shared_ptr<Nodo>& pastaMais, size_t& maxFilhos) {  
+    if(!nodo) return; // Se ponteiro para o nó for nulo, sai da função
+
+    if(nodo->ePasta) { // Verifica se o nó atual representa uma pasta
+        size_t contagemArquivos = 0; // Inicializa um contador para os arquivos diretos na pasta atual
+        for(const auto& filho : nodo->filhos) {
+            if (!filho->ePasta) { // Verifica se o filho é um arquivo (não uma pasta)
+                contagemArquivos++; // Incrementa o contador de arquivos
+            }
+        }
+
+        if(contagemArquivos > maxFilhos) {
+            maxFilhos = contagemArquivos; // Atualiza o maior número de arquivos encontrado
+            pastaMais = nodo; // Atualiza a referência para a pasta com mais arquivos
+        }
+    }
+
+    // a função não conta arquivos que estão dentro de subpastas
+}
+
+
+/*
+void encontrarPastaComMaisArquivos(const shared_ptr<Nodo>& nodo, shared_ptr<Nodo>& pastaMais, size_t& maxFilhos) {
+    if(!nodo) return; // Se ponteiro para o nó for nulo, sai da função
+
+    if(nodo->ePasta) { // Verifica se o nó atual representa uma pasta
+        size_t contagemArquivos = 0; // Inicializa um contador para os arquivos diretos na pasta atual
+        for(const auto& filho : nodo->filhos) {
+            for(const auto& filho2 : filho->filhos){
+                if (!filho2->ePasta) { // Verifica se o filho é um arquivo (não uma pasta)
+                contagemArquivos++; // Incrementa o contador de arquivos
+                }
+            }
+         if(contagemArquivos > maxFilhos) {
+            maxFilhos = contagemArquivos; // Atualiza o maior número de arquivos encontrado
+            pastaMais = filho; // Atualiza a referência para a pasta com mais arquivos
+        }
+
+}
+}
+}*/
+
+
+bool listaArquivosExtensao(const shared_ptr<Nodo> & nodo, const string& extensao){   // nodo é o nó atual e extensao é a extensão desejada
+    bool encontrou = false;   // variável que diz se encontrou ou não um arquivo
+
+    if(!nodo) return false; // se o ponteiro para nó for nulo, retorna false
+    if(!nodo->ePasta){   //se não for uma pasta, ou seja um arquivo
+        if(nodo->nome.size() >= extensao.size() && nodo->nome.substr(nodo->nome.size() - extensao.size()) == extensao){  
+            // nodo->nome.size() pega o tamanho do nome do arquivo e extensão.size() pega o tamanho do nome da extensao, depois subtrai o nome-extensao para achar a extensao desejada
+
+            cout << nodo->nome << " (" << nodo->size << " bytes)" << endl;  // mostra o nome do arquivo e mostra o tamanho do arquivo em bytes
+            encontrou = true; // encontrou um arquivo com a extensao desejada
+        }
+    }else{  // se nodo for uma pasta, percorre essa pasta e chama novamente a função
+        for(const auto& filho : nodo->filhos){  // executa o laço para cada filho
+            if(listaArquivosExtensao(filho, extensao)){ // chama a função novamente dentro do filho com a mesma extensao
+                encontrou = true;  // encontrou = true aqui tbm pois tem que verificar se tem exxtensão nos filhos
+            }
+        }
+    }
+    return encontrou;  // retorna se encontrou ou não, true ou false
+}
+
+
+void encontrarPastasVazias(const shared_ptr<Nodo>& nodo) {
+    if(!nodo) return; // Se ponteiro para o nó for nulo, retorna nada
+
+    if(nodo->ePasta){ // Se o nodo for uma pasta
+        if(nodo->filhos.empty()) // Se o vetor filhos estiver vazio
+        cout << nodo->caminho << endl; // Printa o caminho
+    }
+    for(const auto& filho : nodo->filhos) {
+        encontrarPastasVazias(filho); 
+    }
+}
+
+int main(int argc, char* argv[]) {
+    int opcao;
+    int subOpcao;
+    fs::path caminhoInicial;
+
+    if (argc > 1) {
+        caminhoInicial = fs::path(argv[1]); // Usa o caminho passado como argumento
+    } else {
+        caminhoInicial = fs::current_path(); // Usa o diretório atual
+    }
+
+    // Constrói a árvore a partir do caminho inicial
+    auto root = buildTree(caminhoInicial);
+
+    if (!root) {
+        cerr << "Erro: caminho inválido ou não suportado.\n";
+        return 1;
+    }
+
+    // cout << "Árvore de arquivos carregada com sucesso a partir de: " << caminhoInicial << "\n";
+    // return 0;
+    while(true){
+        cout << "----------------------- MENU -----------------------" << endl;
+        cout << "         1. Exibir a árvore completa" << endl;
+        cout << "         2. Exportar a árvore para HTML" << endl;
+        cout << "         3. Pesquisar" << endl;
+        cout << "----------------------------------------------------" << endl;
+        
+        cin >> opcao;
+        switch (opcao)
+        {
+        case 1:
+        // Exibir a árvore com indentação, refletindo a hierarquia.
+        // Para arquivos exibir:
+        //      Nome do arquivo.
+        //      Tamanho em bytes.
+        // Para pastas exibir:
+        //      Nome da pasta.
+        //      Quantidade de filhos (arquivos e subpastas diretos).
+        //      Tamanho total acumulado dos arquivos contidos (considerando recursivamente todos os subpastas).
+
+            //teste:
+            cout << "======= Árvore de arquivos =======" << endl;
+            imprimirArvore(root);   //chama a função de exibir a árvore
+            cout << "==================================" << endl;
+            cout << endl;
+            
+            break;
+
+        case 2:
+        // Gerar um arquivo HTML mostrando a estrutura da árvore, mantendo o formato indentado.
+        // Arquivos e pastas devem apresentar as mesmas informações do item 1.
+            {
+                if(arvoreVazia(root)){
+                    cout << "Não foi possível gerar o HTML pois a pasta está vazia\n";
+                    break;
+                }
+
+                ofstream arquivo("arvore.html");
+                if (!arquivo.is_open()) {
+                    cerr << "Erro ao criar o arquivo HTML.\n";
+                    break;
+                }
+                // Escreve o cabeçalho HTML com estilo básico
+                arquivo << "<!DOCTYPE html>\n<html lang=\"pt-BR\">\n<head>\n"
+                        << "<meta charset=\"UTF-8\">\n"
+                        << "<title>Árvore de Arquivos</title>\n"
+                        << "<style>\n"
+                        << "body { font-family: Arial, sans-serif; }\n"
+                        << "ul { list-style-type: none; }\n"
+                        << "li { margin: 5px 0; }\n"
+                        << "</style>\n</head>\n<body>\n<h1>Estrututa da Árvore</h1>\n<ul>\n";
+                
+                // Exporta a árvore para o arquivo HTML
+                exportarParaHTML(root, arquivo);
+                
+                // Fecha o documento HTML
+                arquivo << "</ul>\n</body>\n</html>";
+                arquivo.close();
+                cout << "Árvore exportada com sucesso para 'arvore.html'.\n";
+            }
+            break;
+            
+        case 3:
+            cout << "----------------------- MENU PESQUISAR -----------------------" << endl;
+            cout << "         1 Maior arquivo:" << endl;
+            cout << "         2 Arquivos com mais do que N bytes:" << endl;
+            cout << "         3 Pasta com mais arquivos:" << endl;
+            cout << "         4 Arquivos por extensão:" << endl;
+            cout << "         5 Pastas vazias:" << endl;
+            cout << "--------------------------------------------------------------" << endl;
+            
+            cin >> subOpcao;
+            switch (subOpcao)
+            {
+                case 1: {
+                    if(arvoreVazia(root)){  //  chama a função para verificar se pasta é vazia
+                        cout << "Árvore vazia, nenhum arquivo encontrado.\n";  // se for vazia printa
+                        break;
+                    }
+                    vector<shared_ptr<Nodo>> maiores;
+                    uintmax_t maxSize = 0;
+                
+                    encontrarMaioresArquivos(root, maiores, maxSize);
+                
+                    if (maiores.empty()) {
+                        cout << "Nenhum arquivo encontrado.\n";
+                    } else {
+                        cout << "Arquivo(s) com maior tamanho (" << maxSize << " bytes):\n";
+                        for (const auto& arquivo : maiores) {
+                            cout << "- " << arquivo->caminho << " (" << arquivo->size << " bytes)\n";
+                        }
+                    }
+                    break;
+                }
+                
+            case 2:{
+                //Solicitar um valor N ao usuário e listar todos os arquivos com tamanho maior do que esse valor,
+                // mostrando o caminho completo e o tamanho.
+
+                if(arvoreVazia(root)){  // chama a função para verificar se pasta é vazia
+                    cout << "Árvore vazia, nenhum arquivo encontrado.\n";
+                    break;
+                }
+
+                uintmax_t limite;  // uintmax_t é um tipo de varíavel inteiro maior que int e unsigned int, como vai armazenar o número de bytes, precisa de uma variável que suporte isso
+                cout << "Digite o valor em bytes: ";
+                cin >> limite;
+                cout << "Arquivos com tamanho maior que " << limite << " bytes:\n";   
+                bool achou = listaArquivoMaiorQueNBytes(root, limite);   // chama a função se encontrou algum arquivo válido
+                if(!achou){ // se não achou exibe a mensagem que não foi encontrado
+                    cout << "Nenhum arquivo com mais de " << limite << " bytes foi encontrado.\n";
+                }
+                cout << endl; // quebra de linha 
+                break;
+            }
+
+            case 3: {
+                //Exibir o caminho completo da pasta que contém mais arquivos diretamente (não recursivo),
+                // indicando a quantidade de arquivos.
+
+                shared_ptr<Nodo> pastaMais = nullptr; // Inicializa um ponteiro inteligente para armazenar a pasta com mais arquivos diretos
+                size_t maxFilhos = 0; // Inicializa uma variável para rastrear o maior número de arquivos diretos encontrado
+
+                encontrarPastaComMaisArquivos(root, pastaMais, maxFilhos); // Chama a função
+
+                if(pastaMais) { // Verifica se foi encontrada alguma pasta válida
+                    cout << "Pasta com mais arquivos diretamente:\n";
+                    cout << "- " << pastaMais->caminho << " (" << maxFilhos << " arquivos diretos)\n";  // exibe o caminho da pasta e quantos arquivos tem
+                } else {  // se não for encontrada nenhuma pasta
+                    cout << "Nenhuma pasta encontrada.\n";
+                }
+                break;
+            }
+            case 4:{
+                //Solicitar ao usuário uma extensão e listar todos os arquivos que possuem essa extensão.
+                if(arvoreVazia(root)){
+                    cout << "Árvore vazia, nenhum arquivo encontrado.\n";
+                    break;
+                }
+                string extensao;
+                cout << "Digite a extensão desejada (digite o ponto '.'): ";
+                cin >> extensao;
+                cout << "Arquivos com a extensão " << extensao << ":\n";
+                bool achou = listaArquivosExtensao(root, extensao); // chama a função e passa o root e extensao como arguemento, 
+                if(!achou){ // caso não achou                                                           // pega o true ou false que retornar e guarda em achou
+                    cout << "Nenhum arquivo com esta extensão foi localizado.\n";                       // como a função retorna true ou false, pode ser atribuída a variável achou
+                }
+                cout << endl;
+                break;
+            }
+            case 5:
+                //Listar todas as pastas sem arquivos ou subpastas.
+
+                cout<< "Pastas sem arquivos ou subpastas:\n";
+                encontrarPastasVazias(root); // chama a função
+                break;
+            default:
+                cout << "Opção inválida\n";
+                break;
+            }
+        }
+    }
+}
